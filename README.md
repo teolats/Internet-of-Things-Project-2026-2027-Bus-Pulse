@@ -26,7 +26,7 @@ the Pi replaces the simulator and nothing downstream changes.
 | `web/shared/` | Data layer shared by both apps (demo simulator in JS + MQTT over WebSocket), routes, config, vendored Leaflet / Chart.js / mqtt.js | both |
 | `vision/` | `yolo_demo.py`: YOLO on a video for double parking (zone + dwell time) and people counting (seated / standing) | Theodoros |
 | `stack/` | Local copy of the lab stack with Docker: Mosquitto, InfluxDB, Telegraf, Grafana | Konstantinos |
-| `pi/` | `read_sensors.py`: live test of the real sensors on the Raspberry Pi Zero 2 W (gyroscope, air) | both |
+| `pi/` | `read_sensors.py`: live test of the real sensors on the Raspberry Pi Zero 2 W (gyroscope, air, GPS) | both |
 | `tools/` | `local_broker.py`: a pure-Python MQTT broker if you have neither Docker nor the lab broker | — |
 
 ## 1 · Open the apps (no install)
@@ -166,11 +166,21 @@ The BNO055 needs a software I2C bus, because the hardware I2C of the Pi does not
 ```bash
 echo "dtoverlay=i2c-gpio,bus=3" | sudo tee -a /boot/firmware/config.txt
 echo i2c-dev | sudo tee /etc/modules-load.d/i2c-dev.conf
-sudo apt install -y i2c-tools python3-smbus2
+sudo apt install -y i2c-tools python3-smbus2 python3-serial
+sudo raspi-config nonint do_serial_hw 0      # serial port on, for the GPS
+sudo raspi-config nonint do_serial_cons 1    # login shell off that port
 sudo reboot
 ```
 
-Then `sudo i2cdetect -y 3` must show `28` and `58`, and `python3 pi/read_sensors.py --seconds 30` prints live values.
+Only one 3.3V pin is soldered on our Pi, so both sensors run together through a breadboard: each SGP30 pin in its own row,
+with the wire from the Pi and the wire to the BNO055 in the same row.
+
+The GPS is in the Waveshare SIM7070G HAT. Do not stack it: join pins 6-6, 8-8 and 10-10 with wires, power it from its own
+micro-USB, screw the GPS antenna on the thin GNSS lead and hold PWRKEY for 1-2 s. GPS and mobile data cannot work at the same
+time on this modem, so the data leaves over Wi-Fi.
+
+Then `sudo i2cdetect -y 3` must show `28` and `58`, and `python3 pi/read_sensors.py --seconds 30` prints live values
+of everything it finds.
 `LOST POWER` in the output means a loose VCC or GND wire. The SGP30 estimates eCO2 from hydrogen: it is not a real CO2 value.
 
 ## Notes

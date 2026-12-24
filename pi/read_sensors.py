@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""BusPulse - live test of the I2C sensors on the Raspberry Pi.
+"""BusPulse - live test of the real sensors on the Raspberry Pi, all together.
 
-Reads whichever of these it finds on the software I2C bus (bus 3):
-  BNO055 (0x28)  acceleration without gravity, rotation speed, tilt
-  SGP30  (0x58)  eCO2 (ppm) and TVOC (ppb)
+Reads whichever of these it finds and prints one line per second:
+  BNO055   (I2C bus 3, 0x28)  acceleration without gravity, rotation speed, tilt
+  SGP30    (I2C bus 3, 0x58)  eCO2 (ppm) and TVOC (ppb)
+  SIM7070G (/dev/serial0)     GPS position and speed
 
-Install:  sudo apt install -y python3-smbus2
+Install:  sudo apt install -y python3-smbus2 python3-serial
 Run:      python3 read_sensors.py          (stop with Ctrl+C)
 """
 import argparse
 import math
+import re
 import struct
 import time
 
@@ -94,8 +96,47 @@ class SGP30:
         return (d[0] << 8) | d[1], (d[3] << 8) | d[4]
 
 
-def connect(name, cls, bus):
-    for attempt in range(5):
+class GPS:
+    """The GNSS receiver of the Waveshare SIM7070G HAT, over the serial port."""
+
+    def __init__(self, port):
+        try:
+            import serial
+        except ImportError:
+            raise OSError("missing library: sudo apt install -y python3-serial")
+        self.port = serial.Serial(port, 115200, timeout=0.1)
+        # The modem finds the baud rate from the first commands, so ask more than once.
+        if not any("OK" in self.ask("AT") for _ in range(6)):
+            raise OSError("no answer: is the HAT powered? hold PWRKEY for 1-2 s")
+        self.switch_on()
+
+    def ask(self, command, wait=0.6):
+        self.port.reset_input_buffer()
+        self.port.write(command.encode() + b"\r")
+        reply, end = "", time.monotonic() + wait
+        while time.monotonic() < end and not re.search(r"\b(OK|ERROR)\b", reply):
+            reply += self.port.read(256).decode("ascii", "ignore")
+        return reply
+
+    def switch_on(self):
+        self.ask("AT+CGNSPWR=1", wait=2)
+
+    def measure(self):
+        """Return (lat, lon, km/h), or None while it is still searching."""
+        found = re.search(r"\+CGNSINF: *([^\r\n]*)", self.ask("AT+CGNSINF"))
+        if not found:
+            raise OSError("the GPS does not answer")
+        f = found.group(1).split(",")
+        if f[0] != "1":                 # the receiver is off, for example after a power cut
+            self.switch_on()
+            return None
+        if len(f) < 7 or f[1] != "1":
+            return None
+        return float(f[3]), float(f[4]), float(f[6] or 0)
+
+
+def connect(name, cls, bus, tries=5):
+    for attempt in range(tries):
         try:
             sensor = cls(bus)
             print(f"{name}: found")
@@ -110,53 +151,81 @@ def connect(name, cls, bus):
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--bus", type=int, default=3, help="I2C bus number (default 3)")
+    p.add_argument("--gps-port", default="/dev/serial0", help="serial port of the HAT")
     p.add_argument("--seconds", type=float, default=0, help="stop after N seconds")
     a = p.parse_args()
 
     with SMBus(a.bus) as bus:
         imu = connect("BNO055 (gyroscope)", BNO055, bus)
         air = connect("SGP30 (air)", SGP30, bus)
-        if not (imu or air):
+        gps = connect("SIM7070G (GPS)", GPS, a.gps_port, tries=1)
+        if not (imu or air or gps):
             raise SystemExit("No sensor found. Check the wires and run: sudo i2cdetect -y 3")
         print("Stop with Ctrl+C\n")
 
-        start, next_air, strongest, errors, restarts = time.monotonic(), 0.0, 0.0, 0, 0
-        air_text = ""
+        strongest, errors, restarts, fixes = 0.0, 0, 0, 0
+        start = time.monotonic()
+        second = start + 1.0
+        accel = rotation = 0.0
+        tilt = None
+
+        def failed(what, error):
+            nonlocal errors
+            errors += 1
+            print(f"{what}: read error, trying again ({error})", flush=True)
+
         try:
             while not a.seconds or time.monotonic() - start < a.seconds:
-                line = []
-                try:
-                    if imu:
+                # The gyroscope is read about 10 times a second and the strongest value is shown.
+                if imu:
+                    try:
                         acc, gyro, roll, pitch = imu.measure()
-                        total = math.sqrt(sum(v * v for v in acc))
-                        strongest = max(strongest, total)
-                        line.append(f"accel {total:5.2f} m/s2 (x {acc[0]:6.2f} y {acc[1]:6.2f} z {acc[2]:6.2f})"
-                                    f" | rotation {max(map(abs, gyro)):6.1f} deg/s"
-                                    f" | tilt {roll:6.1f} / {pitch:6.1f} deg")
-                    if air and time.monotonic() >= next_air:
-                        next_air = time.monotonic() + 1.0
-                        eco2, tvoc = air.measure()
-                        air_text = f"eCO2 {eco2:5d} ppm | TVOC {tvoc:5d} ppb"
-                    if air_text:
-                        line.append(air_text)
-                    print(" | ".join(line), flush=True)
-                except Restarted:
-                    restarts += 1
-                    print("*** gyroscope LOST POWER and restarted: check the VCC and GND wires ***", flush=True)
-                    if air:             # same power wires, so start it again too
+                        accel = max(accel, math.sqrt(sum(v * v for v in acc)))
+                        rotation = max(rotation, max(map(abs, gyro)))
+                        tilt = (roll, pitch)
+                    except Restarted:
+                        restarts += 1
+                        print("*** gyroscope LOST POWER and restarted: check the VCC and GND wires ***", flush=True)
+                        if air:         # same power wires, so start it again too
+                            try:
+                                air.setup()
+                            except OSError:
+                                pass
+                    except OSError as error:
+                        failed("gyroscope", error)
+
+                if time.monotonic() >= second:
+                    second = time.monotonic() + 1.0
+                    line = []
+                    if imu and tilt:
+                        strongest = max(strongest, accel)
+                        line.append(f"accel {accel:5.2f} m/s2 | rotation {rotation:5.1f} deg/s"
+                                    f" | tilt {tilt[0]:6.1f} / {tilt[1]:6.1f}")
+                    accel, rotation, tilt = 0.0, 0.0, None
+                    if air:
                         try:
-                            air.setup()
-                        except OSError:
-                            pass
-                except OSError as error:
-                    errors += 1
-                    print(f"read error, trying again ({error})", flush=True)
-                time.sleep(0.25)
+                            eco2, tvoc = air.measure()
+                            line.append(f"eCO2 {eco2:4d} ppm | TVOC {tvoc:4d} ppb")
+                        except OSError as error:
+                            failed("air", error)
+                    if gps:
+                        try:
+                            place = gps.measure()
+                            fixes += place is not None
+                            line.append("GPS {:.5f}, {:.5f} {:.0f} km/h".format(*place) if place
+                                        else "GPS searching (needs open sky)")
+                        except OSError as error:
+                            failed("GPS", error)
+                    if line:
+                        print(" | ".join(line), flush=True)
+                time.sleep(0.1)
         except KeyboardInterrupt:
             pass
         print()
         if imu:
             print(f"Strongest acceleration: {strongest:.2f} m/s2")
+        if gps:
+            print(f"GPS: position found in {fixes} readings" if fixes else "GPS: no position yet")
         print(f"Read errors: {errors} | Power losses: {restarts}")
 
 
