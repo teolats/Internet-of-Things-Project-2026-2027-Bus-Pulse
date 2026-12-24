@@ -26,6 +26,7 @@ the Pi replaces the simulator and nothing downstream changes.
 | `web/shared/` | Data layer shared by both apps (demo simulator in JS + MQTT over WebSocket), routes, config, vendored Leaflet / Chart.js / mqtt.js | both |
 | `vision/` | `yolo_demo.py`: YOLO on a video for double parking (zone + dwell time) and people counting (seated / standing) | Theodoros |
 | `stack/` | Local copy of the lab stack with Docker: Mosquitto, InfluxDB, Telegraf, Grafana | Konstantinos |
+| `pi/` | `read_sensors.py`: live test of the real sensors on the Raspberry Pi Zero 2 W (gyroscope, air) | both |
 | `tools/` | `local_broker.py`: a pure-Python MQTT broker if you have neither Docker nor the lab broker | — |
 
 ## 1 · Open the apps (no install)
@@ -148,6 +149,29 @@ with `severity`, `lat`, `lon`, `message` and, for double parking, `stop`, `vehic
 `occupancyLevel`: `free_seats` (≤ 70 % of seats taken) · `few_seats` · `standing` · `full` (> 85 % of capacity).
 Comfort 1–5 starts at 5 and loses points for CO₂ above 1,000 ppm, temperature outside 19–26 °C, noise above 70 dB(A),
 harsh braking in the last 5 minutes, and standing or full buses (same formula in Python and JavaScript).
+
+## 6 · Real sensors on the Raspberry Pi
+
+BNO055 (gyroscope / accelerometer, address `0x28`) and SGP30 (eCO2 / TVOC, address `0x58`) share four pins. Wire with the Pi off:
+
+| Pi pin | BNO055 | SGP30 |
+|---|---|---|
+| 17 (3.3V) | VCC | 2-6V |
+| 14 (GND) | GND | GND |
+| 16 (GPIO23) | SDA | SDA |
+| 18 (GPIO24) | SCL | SCL |
+
+The BNO055 needs a software I2C bus, because the hardware I2C of the Pi does not support its clock stretching. Once:
+
+```bash
+echo "dtoverlay=i2c-gpio,bus=3" | sudo tee -a /boot/firmware/config.txt
+echo i2c-dev | sudo tee /etc/modules-load.d/i2c-dev.conf
+sudo apt install -y i2c-tools python3-smbus2
+sudo reboot
+```
+
+Then `sudo i2cdetect -y 3` must show `28` and `58`, and `python3 pi/read_sensors.py --seconds 30` prints live values.
+`LOST POWER` in the output means a loose VCC or GND wire. The SGP30 estimates eCO2 from hydrogen: it is not a real CO2 value.
 
 ## Notes
 
