@@ -15,7 +15,7 @@ CONFIG = {
     },
     "sys_interval": 0,
     "auth": {"allow-anonymous": True, "plugins": ["auth_anonymous"]},
-    "topic-check": {"enabled": False},
+    "topic-check": {"enabled": True, "plugins": []},   # works with amqtt 0.10.1 (Python 3.8) and newer
 }
 
 

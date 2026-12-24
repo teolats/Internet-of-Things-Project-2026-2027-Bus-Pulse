@@ -1,1 +1,1 @@
-amqtt>=0.11   # only for tools/local_broker.py
+amqtt>=0.10.1   # only for tools/local_broker.py
