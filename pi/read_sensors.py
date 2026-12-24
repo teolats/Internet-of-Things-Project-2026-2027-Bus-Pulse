@@ -86,9 +86,15 @@ class SGP30:
                 c = ((c << 1) ^ 0x31) & 0xFF if c & 0x80 else (c << 1) & 0xFF
         return c
 
-    def measure(self):                  # must be called once per second
-        self.command(0x2008)
-        time.sleep(0.02)
+    def measure(self):                  # (eCO2, TVOC), must be called once per second
+        return self.pair(0x2008)
+
+    def raw(self):                      # (H2, ethanol) signals: they DROP when there is more gas
+        return self.pair(0x2050)
+
+    def pair(self, code):
+        self.command(code)
+        time.sleep(0.03)
         r = i2c_msg.read(self.ADDR, 6)
         self.bus.i2c_rdwr(r)
         d = bytes(r)
@@ -165,6 +171,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--bus", type=int, default=3, help="I2C bus number (default 3)")
     p.add_argument("--gps-port", help="serial port of the HAT (default: find it)")
+    p.add_argument("--raw", action="store_true", help="also show the raw signals of the SGP30")
     p.add_argument("--seconds", type=float, default=0, help="stop after N seconds")
     a = p.parse_args()
 
@@ -219,6 +226,8 @@ def main():
                         try:
                             eco2, tvoc = air.measure()
                             line.append(f"eCO2 {eco2:4d} ppm | TVOC {tvoc:4d} ppb")
+                            if a.raw:
+                                line.append("raw H2 {} ethanol {}".format(*air.raw()))
                         except OSError as error:
                             failed("air", error)
                     if gps:
