@@ -71,6 +71,8 @@ class SGP30:
         self.setup()
 
     def setup(self):
+        # The chip checks its own heater and sensing element. This must run before the start command.
+        self.healthy = self.words(0x2032, 1, wait=0.25) == (0xD400,)
         self.command(0x2003)            # start the air quality measurement
         time.sleep(0.02)
 
@@ -87,20 +89,21 @@ class SGP30:
         return c
 
     def measure(self):                  # (eCO2, TVOC), must be called once per second
-        return self.pair(0x2008)
+        return self.words(0x2008)
 
     def raw(self):                      # (H2, ethanol) signals: they DROP when there is more gas
-        return self.pair(0x2050)
+        return self.words(0x2050)
 
-    def pair(self, code):
+    def words(self, code, n=2, wait=0.03):
         self.command(code)
-        time.sleep(0.03)
-        r = i2c_msg.read(self.ADDR, 6)
+        time.sleep(wait)
+        r = i2c_msg.read(self.ADDR, 3 * n)
         self.bus.i2c_rdwr(r)
         d = bytes(r)
-        if self.crc(d[0:2]) != d[2] or self.crc(d[3:5]) != d[5]:
-            raise OSError("SGP30 checksum error")
-        return (d[0] << 8) | d[1], (d[3] << 8) | d[4]
+        for i in range(0, 3 * n, 3):
+            if self.crc(d[i:i + 2]) != d[i + 2]:
+                raise OSError("SGP30 checksum error")
+        return struct.unpack(">" + "Hx" * n, d)
 
 
 class GPS:
@@ -178,12 +181,15 @@ def main():
     with SMBus(a.bus) as bus:
         imu = connect("BNO055 (gyroscope)", BNO055, bus)
         air = connect("SGP30 (air)", SGP30, bus)
+        if air:
+            print("SGP30 self-test: " + ("OK" if air.healthy else "FAILED, its values are not real"))
         gps = connect("SIM7070G (GPS)", GPS, a.gps_port, tries=1)
         if not (imu or air or gps):
             raise SystemExit("No sensor found. Check the wires and run: sudo i2cdetect -y 3")
         print("Stop with Ctrl+C\n")
 
         strongest, errors, restarts, fixes = 0.0, 0, 0, 0
+        last_raw, same = None, 0
         start = time.monotonic()
         second = start + 1.0
         accel = rotation = 0.0
@@ -226,8 +232,15 @@ def main():
                         try:
                             eco2, tvoc = air.measure()
                             line.append(f"eCO2 {eco2:4d} ppm | TVOC {tvoc:4d} ppb")
+                            raw = air.raw()
                             if a.raw:
-                                line.append("raw H2 {} ethanol {}".format(*air.raw()))
+                                line.append("raw H2 {} ethanol {}".format(*raw))
+                            # A working sensor always moves a little, so identical signals mean it is stuck.
+                            same = same + 1 if raw == last_raw else 0
+                            last_raw = raw
+                            if same == 15:
+                                print("*** air sensor STUCK: its signals do not move, the values are not real ***",
+                                      flush=True)
                         except OSError as error:
                             failed("air", error)
                     if gps:
