@@ -175,8 +175,10 @@ sudo reboot
 Only one 3.3V pin is soldered on our Pi, so both sensors run together through a breadboard: each SGP30 pin in its own row,
 with the wire from the Pi and the wire to the BNO055 in the same row.
 
-The GPS is in the Waveshare SIM7070G HAT. Do not stack it: join pins 6-6, 8-8 and 10-10 with wires, power it from its own
-micro-USB, screw the GPS antenna on the thin GNSS lead and hold PWRKEY for 1-2 s. GPS and mobile data cannot work at the same
+The GPS is in the Waveshare SIM7070G HAT. Do not stack it on the Pi: connect its micro-USB to the `USB` port of the Pi (not
+`PWR IN`) with a micro-USB OTG adapter and a USB data cable. The cable carries both power and data; `ls /dev/ttyUSB*` must list
+its ports after you hold PWRKEY for 1-2 s. Without the adapter, join pins 6-6, 8-8 and 10-10 with wires and power the HAT from
+its own micro-USB. Screw the GPS antenna on the thin GNSS lead, not on the connector of the board. GPS and mobile data cannot work at the same
 time on this modem, so the data leaves over Wi-Fi.
 
 Then `sudo i2cdetect -y 3` must show `28` and `58`, and `python3 pi/read_sensors.py --seconds 30` prints live values

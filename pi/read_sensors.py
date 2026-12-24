@@ -4,12 +4,13 @@
 Reads whichever of these it finds and prints one line per second:
   BNO055   (I2C bus 3, 0x28)  acceleration without gravity, rotation speed, tilt
   SGP30    (I2C bus 3, 0x58)  eCO2 (ppm) and TVOC (ppb)
-  SIM7070G (/dev/serial0)     GPS position and speed
+  SIM7070G (USB cable, or pins 6/8/10)  GPS position and speed
 
 Install:  sudo apt install -y python3-smbus2 python3-serial
 Run:      python3 read_sensors.py          (stop with Ctrl+C)
 """
 import argparse
+import glob
 import math
 import re
 import struct
@@ -97,22 +98,34 @@ class SGP30:
 
 
 class GPS:
-    """The GNSS receiver of the Waveshare SIM7070G HAT, over the serial port."""
+    """The GNSS receiver of the Waveshare SIM7070G HAT, over USB or the serial pins."""
 
     def __init__(self, port):
         try:
             import serial
         except ImportError:
             raise OSError("missing library: sudo apt install -y python3-serial")
-        self.port = serial.Serial(port, 115200, timeout=0.1)
-        # The modem finds the baud rate from the first commands, so ask more than once.
-        if not any("OK" in self.ask("AT") for _ in range(6)):
-            raise OSError("no answer: is the HAT powered? hold PWRKEY for 1-2 s")
-        self.switch_on()
+        # Over USB the modem shows several ports and the third one (ttyUSB2) takes commands.
+        usb = sorted(glob.glob("/dev/ttyUSB*"), key=lambda name: (not name.endswith("2"), name))
+        for name in [port] if port else usb + ["/dev/serial0"]:
+            try:
+                self.port = serial.Serial(name, 115200, timeout=0.1, write_timeout=1)
+            except OSError:
+                continue
+            # It may miss the first commands, so ask more than once.
+            if any("OK" in self.ask("AT") for _ in range(5)):
+                print(f"SIM7070G answers on {name}")
+                self.switch_on()
+                return
+            self.port.close()
+        raise OSError("no answer: is the HAT powered? hold PWRKEY for 1-2 s, wait 10 s and run again")
 
     def ask(self, command, wait=0.6):
-        self.port.reset_input_buffer()
-        self.port.write(command.encode() + b"\r")
+        try:
+            self.port.reset_input_buffer()
+            self.port.write(command.encode() + b"\r")
+        except Exception as error:      # pyserial and termios raise different types
+            raise OSError(f"serial port: {error}")
         reply, end = "", time.monotonic() + wait
         while time.monotonic() < end and not re.search(r"\b(OK|ERROR)\b", reply):
             reply += self.port.read(256).decode("ascii", "ignore")
@@ -151,7 +164,7 @@ def connect(name, cls, bus, tries=5):
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--bus", type=int, default=3, help="I2C bus number (default 3)")
-    p.add_argument("--gps-port", default="/dev/serial0", help="serial port of the HAT")
+    p.add_argument("--gps-port", help="serial port of the HAT (default: find it)")
     p.add_argument("--seconds", type=float, default=0, help="stop after N seconds")
     a = p.parse_args()
 
